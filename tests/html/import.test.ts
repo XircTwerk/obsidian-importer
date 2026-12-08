@@ -86,6 +86,36 @@ test('cross-page heading links use the target heading text', async () => {
 	assert.equal(vault.contents.get('Import/Site/A.md'), '[[B#Section Two|to B sec]]');
 });
 
+test('same-page footnote anchors become block links', async () => {
+	const { vault, subject } = importer();
+
+	await importing(subject, [new SourceFile(
+		'Notes.html',
+		`<html><head><title>Notes</title></head><body>
+			<p>See the note<a class="sdfootnoteanc" name="sdfootnote2anc" href="#sdfootnote2sym"><sup>2</sup></a>.</p>
+			<p><a class="sdfootnotesym" name="sdfootnote2sym" href="#sdfootnote2anc">2</a> The footnote text.</p>
+		</body></html>`,
+	)]);
+
+	const markdown = String(vault.contents.get('Import/Notes.md'));
+	assert.match(markdown, /\[\[#\^sdfootnote2sym\|2\]\]/);
+	assert.match(markdown, /\[\[#\^sdfootnote2anc\|2\]\]/);
+	assert.match(markdown, / \^sdfootnote2anc/);
+	assert.match(markdown, / \^sdfootnote2sym/);
+});
+
+test('a cross-page fragment that is not a heading links to a block id', async () => {
+	const { vault, subject } = importer();
+
+	await importing(subject, [new SourceFolder('Site', [
+		new SourceFile('A.html', '<main><a href="B.html#note">to note</a></main>'),
+		new SourceFile('B.html', '<main><p id="note">The note.</p></main>'),
+	])]);
+
+	assert.equal(vault.contents.get('Import/Site/A.md'), '[[B#^note|to note]]');
+	assert.match(String(vault.contents.get('Import/Site/B.md')), /The note\. \^note/);
+});
+
 test('a same-page heading does not resolve to a sibling page named after its folder', async () => {
 	const { vault, subject } = importer();
 

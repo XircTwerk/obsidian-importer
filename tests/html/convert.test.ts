@@ -260,6 +260,131 @@ test('falls back to the original document when extraction alters a protected ref
 	assert.doesNotMatch(prepared.content, /obsidian-importer\.invalid/u);
 });
 
+test('keeps footnote anchors as block ids Obsidian can resolve', async () => {
+	const { markdown } = await convertHtmlDocument(`
+		<html><head><title>Notes</title></head><body>
+			<p>See the note<a class="sdfootnoteanc" name="sdfootnote2anc" href="#sdfootnote2sym"><sup>2</sup></a>.</p>
+			<div id="sdfootnote2">
+				<p><a class="sdfootnotesym" name="sdfootnote2sym" href="#sdfootnote2anc">2</a> The footnote text.</p>
+			</div>
+		</body></html>
+	`, { resolveAttachment: async () => null });
+
+	assert.match(markdown, /\[2\]\(#\^sdfootnote2sym\)/);
+	assert.match(markdown, /\[2\]\(#\^sdfootnote2anc\)/);
+	assert.match(markdown, / \^sdfootnote2anc(?:\s|$)/);
+	assert.match(markdown, / \^sdfootnote2sym(?:\s|$)/);
+	assert.match(markdown, /The footnote text/);
+});
+
+test('a named anchor on a heading becomes a heading link', async () => {
+	const { markdown } = await convertHtmlDocument(`
+		<html><body>
+			<p><a href="#chapter">Chapter</a></p>
+			<h2><a name="chapter"></a>Chapter Title</h2>
+		</body></html>
+	`, { resolveAttachment: async () => null });
+
+	assert.match(markdown, /\[Chapter\]\(#Chapter%20Title\)/);
+	assert.match(markdown, /## Chapter Title/);
+	assert.doesNotMatch(markdown, /\^chapter/);
+});
+
+test('an empty anchor immediately before a heading names that heading', async () => {
+	const { markdown } = await convertHtmlDocument(`
+		<html><body>
+			<p><a href="#chapter">Chapter</a></p>
+			<a name="chapter"></a>
+			<h2>Chapter Title</h2>
+		</body></html>
+	`, { resolveAttachment: async () => null });
+
+	assert.match(markdown, /\[Chapter\]\(#Chapter%20Title\)/);
+	assert.doesNotMatch(markdown, /\^chapter/);
+});
+
+test('a linked paragraph id is written as a block id', async () => {
+	const { markdown } = await convertHtmlDocument(`
+		<body>
+			<p><a href="#plain">to plain</a></p>
+			<p id="plain">Plain target.</p>
+		</body>
+	`, { resolveAttachment: async () => null });
+
+	assert.match(markdown, /\[to plain\]\(#\^plain\)/);
+	assert.match(markdown, /Plain target\. \^plain/);
+});
+
+test('an id Obsidian cannot use as a block id is rewritten on both sides', async () => {
+	const { markdown } = await convertHtmlDocument(`
+		<body>
+			<p><a href="#note_1">odd</a></p>
+			<p id="note_1">Odd id.</p>
+		</body>
+	`, { resolveAttachment: async () => null });
+
+	assert.match(markdown, /\[odd\]\(#\^note-1\)/);
+	assert.match(markdown, /Odd id\. \^note-1/);
+});
+
+test('several anchors in one paragraph share the one block id it can carry', async () => {
+	const { markdown } = await convertHtmlDocument(`
+		<body>
+			<p>Text<a name="sdfootnote1anc" href="#one">1</a> and <a name="sdfootnote2anc" href="#two">2</a>.</p>
+			<p><a href="#sdfootnote1anc">back one</a></p>
+			<p><a href="#sdfootnote2anc">back two</a></p>
+			<p id="one">First.</p>
+			<p id="two">Second.</p>
+		</body>
+	`, { resolveAttachment: async () => null });
+
+	assert.match(markdown, /\[1\]\(#\^one\)/);
+	assert.match(markdown, /\[2\]\(#\^two\)/);
+	assert.match(markdown, /\[back one\]\(#\^sdfootnote1anc\)/);
+	assert.match(markdown, /\[back two\]\(#\^sdfootnote1anc\)/);
+	assert.match(markdown, / \^sdfootnote1anc/);
+	assert.doesNotMatch(markdown, /\^sdfootnote2anc/);
+});
+
+test('an id nothing links to is left out of the note', async () => {
+	const { markdown } = await convertHtmlDocument(
+		'<p id="unused">Just a paragraph.</p>',
+		{ resolveAttachment: async () => null });
+
+	assert.equal(markdown, 'Just a paragraph.');
+	assert.doesNotMatch(markdown, /\^unused/);
+});
+
+test('keeps a linked anchor when extraction drops its marker', async t => {
+	t.mock.method(Defuddle.prototype, 'parse', () => ({
+		title: 'Extracted',
+		content: '<main><p>Only the intro.</p></main>',
+	}) as never);
+
+	const { markdown } = await convertHtmlDocument(
+		'<body><p><a href="#note">jump</a></p><p id="note">Target.</p></body>',
+		{ resolveAttachment: async () => null });
+
+	assert.match(markdown, /\[jump\]\(#\^note\)/);
+	assert.match(markdown, /Target\. \^note/);
+});
+
+test('a list item and a table keep anchors outside the syntax that would swallow them', async () => {
+	const { markdown } = await convertHtmlDocument(`
+		<body>
+			<ul><li id="item">Item</li></ul>
+			<p><a href="#item">item</a></p>
+			<table><tr><td id="cell">Cell</td></tr></table>
+			<p><a href="#cell">cell</a></p>
+		</body>
+	`, { resolveAttachment: async () => null });
+
+	assert.match(markdown, /^- Item \^item$/m);
+	assert.match(markdown, /\[item\]\(#\^item\)/);
+	assert.match(markdown, /\[cell\]\(#\^cell\)/);
+	assert.match(markdown, /^\^cell$/m);
+});
+
 test('exposes Defuddle metadata and custom extractor variables to note templates', async t => {
 	t.mock.method(Defuddle.prototype, 'parse', () => ({
 		title: 'A recorded talk',

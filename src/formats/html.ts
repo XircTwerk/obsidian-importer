@@ -244,6 +244,7 @@ export class HtmlImporter extends FormatImporter {
 			const progressTotal = planned.length + pageCount;
 			if (!await this.preparePlan(ctx, planned, progressTotal)) return;
 
+			const referenced = this.fragmentsReferencedBy(planned);
 			const notes = planned.filter(item => item.file && item.note);
 			const ordered = [
 				...notes.filter(item => !item.note?.file),
@@ -259,7 +260,7 @@ export class HtmlImporter extends FormatImporter {
 				if (!item.file || item.note) {
 					ctx.status(i18n.common.statusProcessing({ name: item.file?.name ?? item.parent }));
 					try {
-						if (item.file) await this.processFile(ctx, item);
+						if (item.file) await this.processFile(ctx, item, referenced);
 						else await this.createFolders(item.parent);
 					}
 					catch (error) {
@@ -308,7 +309,7 @@ export class HtmlImporter extends FormatImporter {
 		return true;
 	}
 
-	private async processFile(ctx: ImportContext, item: PlannedHtml): Promise<void> {
+	private async processFile(ctx: ImportContext, item: PlannedHtml, referenced?: Map<string, Set<string>>): Promise<void> {
 		const file = item.file!;
 		const planned = item.note!;
 		const disposition = this.preflightNote(ctx, planned);
@@ -326,6 +327,7 @@ export class HtmlImporter extends FormatImporter {
 		const { markdown, variables } = await convertHtmlDocument(await file.readText(), {
 			baseUrl,
 			extractMainContent: this.extractMainContent,
+			referencedFragments: referenced?.get(item.source),
 			resolveFragment: href => this.resolveHeadingFragment(item.source, href),
 			isCancelled: () => ctx.isCancelled(),
 			resolveAttachment: async (url, el, source) => {
@@ -468,8 +470,42 @@ export class HtmlImporter extends FormatImporter {
 		if (!target) return null;
 
 		const id = safeDecode(href.slice(hash + 1));
-		const heading = this.sourceDocuments.get(target)?.headings.get(id);
-		return heading ? `${link}#${encodeURIComponent(heading)}` : null;
+		const doc = this.sourceDocuments.get(target);
+		const heading = doc?.headings.get(id);
+		if (heading) return `${link}#${encodeURIComponent(heading)}`;
+
+		// A fragment that is not a heading is a block id, written as #^id.
+		const blockId = doc?.blocks.get(id);
+		return blockId ? `${link}#^${blockId}` : null;
+	}
+
+	/** Fragments each note must keep because some other note links to them. */
+	private fragmentsReferencedBy(items: PlannedHtml[]): Map<string, Set<string>> {
+		const incoming = new Map<string, Set<string>>();
+
+		for (const item of items) {
+			if (!item.file) continue;
+			const doc = this.sourceDocuments.get(item.source);
+			if (!doc) continue;
+
+			for (const href of doc.fragmentHrefs) {
+				const hash = href.indexOf('#');
+				if (hash < 0 || hash === href.length - 1) continue;
+
+				const id = safeDecode(href.slice(hash + 1));
+				if (!id) continue;
+
+				const link = href.slice(0, hash);
+				const target = link ? this.linkedSource(item.source, link)?.path : item.source;
+				if (!target || !this.sourceDocuments.get(target)?.blocks.has(id)) continue;
+
+				const set = incoming.get(target) ?? new Set<string>();
+				set.add(id);
+				incoming.set(target, set);
+			}
+		}
+
+		return incoming;
 	}
 
 	private sourceUrl(file: PickedFile, source: string): URL {
